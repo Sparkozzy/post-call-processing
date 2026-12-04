@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Dict, Any
 from supabase import Client
 import httpx
+from src.database.supabase_client import get_supabase_master
 from src.edw.tracker import EDWTracker
 from src.workflows.call_analysis import run_call_analysis_workflow
 from src.workflows.retentativa import run_retentativa_workflow
@@ -95,6 +97,49 @@ async def run_webhook_ligacao_workflow(
 
         # n8n Node: Evento (Switch: call_ended vs call_analyzed)
         if event_type == "call_ended":
+            # Contabilizar minutos consumidos no mês (America/Sao_Paulo) em client_configurations
+            duration_ms = call_obj.get("duration_ms")
+            cid = client_config.get("client_id") if client_config else None
+            if duration_ms is not None and float(duration_ms) > 0 and cid:
+                step_min_id = tracker.start_step("post_call_update_client_minutes", {
+                    "client_id": str(cid),
+                    "duration_ms": duration_ms
+                })
+                try:
+                    master_db = get_supabase_master()
+                    current_month = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m")
+                    duration_minutes = float(duration_ms) / 60000.0
+
+                    cfg_res = master_db.table("client_configurations")\
+                        .select("monthly_call_consumed_minutes, call_limit_month_ref")\
+                        .eq("client_id", str(cid))\
+                        .execute()
+
+                    if cfg_res.data:
+                        row = cfg_res.data[0]
+                        prev_month = row.get("call_limit_month_ref")
+                        prev_consumed = float(row.get("monthly_call_consumed_minutes") or 0.0) if prev_month == current_month else 0.0
+                        new_consumed = round(prev_consumed + duration_minutes, 4)
+
+                        master_db.table("client_configurations")\
+                            .update({
+                                "monthly_call_consumed_minutes": new_consumed,
+                                "call_limit_month_ref": current_month
+                            })\
+                            .eq("client_id", str(cid))\
+                            .execute()
+
+                        tracker.finish_step_success(step_min_id, {
+                            "client_id": str(cid),
+                            "month": current_month,
+                            "added_minutes": round(duration_minutes, 4),
+                            "total_consumed_minutes": new_consumed
+                        })
+                    else:
+                        tracker.finish_step_success(step_min_id, {"skipped": True, "reason": "client_not_found"})
+                except Exception as min_err:
+                    tracker.finish_step_error(step_min_id, str(min_err))
+
             # n8n Node: Tipo de erro (dial_failed, dial_busy, inactivity, etc.)
             # Check attempts in the same hour (< 3 attempts?)
             now_hour_str = datetime.now(timezone.utc).strftime("%d/%m/%Y %H")
