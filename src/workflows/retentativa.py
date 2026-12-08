@@ -110,11 +110,15 @@ async def run_retentativa_workflow(
         contexto_text = agent_decision.get("context") or "Retentativa automática recomendada após análise de chamada anterior."
         
         pre_call_payload = {
+            "workflow_name": "pre_call_processing",
+            "execution_id": execution_id,
             "client_id": client_id,
+            "Prompt_id": str(client_config.get("prompt_id") or ""),
             "numero": to_number,
             "nome": customer_name,
             "email": customer_email,
             "contexto": contexto_text,
+            "quando_ligar": target_time_brt.isoformat(),
             "scheduled_time": target_time_brt.isoformat()
         }
         tracker.finish_step_success(step4_id, {"pre_call_payload": pre_call_payload})
@@ -123,9 +127,13 @@ async def run_retentativa_workflow(
         step5_id = tracker.start_step("dispatch_pre_call_service", input_data={"to_number": to_number})
         pre_call_url = client_config.get("pre_call_processing_url") or "http://pre-call-processing:8000/trigger"
 
+        import os
+        pre_call_api_key = os.getenv("WEBHOOK_API_KEY") or os.getenv("PRE_CALL_API_KEY") or ""
+        req_headers = {"X-API-Key": pre_call_api_key} if pre_call_api_key else {}
+
         try:
             async with httpx.AsyncClient() as client:
-                resp = await client.post(pre_call_url, json=pre_call_payload, timeout=15.0)
+                resp = await client.post(pre_call_url, json=pre_call_payload, headers=req_headers, timeout=15.0)
 
             if resp.status_code not in (200, 201, 202):
                 err_msg = f"pre_call_processing API HTTP {resp.status_code}: {resp.text}"
