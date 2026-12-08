@@ -109,9 +109,10 @@ async def run_retentativa_workflow(
         agent_decision = payload.get("agent_decision", {})
         contexto_text = agent_decision.get("context") or "Retentativa automática recomendada após análise de chamada anterior."
         
+        import uuid
         pre_call_payload = {
             "workflow_name": "pre_call_processing",
-            "execution_id": execution_id,
+            "execution_id": str(uuid.uuid4()),
             "client_id": client_id,
             "Prompt_id": str(client_config.get("prompt_id") or ""),
             "numero": to_number,
