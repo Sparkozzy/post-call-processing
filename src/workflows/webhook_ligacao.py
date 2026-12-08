@@ -153,9 +153,20 @@ async def run_webhook_ligacao_workflow(
                     tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
 
                     call_predict_url = client_config.get("call_predict_url") or "https://call-predict-github.bkpxmb.easypanel.host/webhook/predict"
+                    dyn_vars = call_obj.get("retell_llm_dynamic_variables") or {}
+                    cp_payload = {
+                        "numero": to_number,
+                        "agent_id": call_obj.get("agent_id") or "",
+                        "nome": dyn_vars.get("nome") or "Lead",
+                        "email": dyn_vars.get("email") or ".",
+                        "Prompt_id": str(client_config.get("prompt_id") or dyn_vars.get("prompt_id") or ""),
+                        "empresa": client_config.get("client_name") or "",
+                        "segmento": client_config.get("client_name") or "",
+                        "contexto": dyn_vars.get("contexto") or "Reagendamento automático via call_predict após 3 tentativas"
+                    }
                     try:
                         async with httpx.AsyncClient() as http_client:
-                            cp_resp = await http_client.post(call_predict_url, json=payload, timeout=15.0)
+                            cp_resp = await http_client.post(call_predict_url, json=cp_payload, timeout=15.0)
                             if cp_resp.status_code >= 400:
                                 err_msg = f"call_predict HTTP {cp_resp.status_code}: {cp_resp.text}"
                                 tracker.finish_execution_failed(err_msg)
