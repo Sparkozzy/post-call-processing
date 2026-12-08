@@ -80,21 +80,6 @@ async def run_webhook_ligacao_workflow(
 
         routed_action = None
 
-        if call_predict_enabled:
-            routed_action = "call_predict_microservice"
-            tracker.finish_step_success(step2_id, {"routed_to": routed_action})
-            
-            call_predict_url = client_config.get("call_predict_url") or "http://call-predict:8000/webhook/predict"
-            try:
-                async with httpx.AsyncClient() as http_client:
-                    cp_resp = await http_client.post(call_predict_url, json=payload, timeout=15.0)
-                    cp_result = cp_resp.json() if cp_resp.status_code == 200 else {"error": cp_resp.text}
-            except Exception as cp_err:
-                cp_result = {"error": str(cp_err)}
-
-            tracker.finish_execution_success({"status": "completed", "route": routed_action, "call_predict_result": cp_result})
-            return {"status": "completed", "execution_id": execution_id, "route": routed_action}
-
         # n8n Node: Evento (Switch: call_ended vs call_analyzed)
         if event_type == "call_ended":
             # Contabilizar minutos consumidos no mês (America/Sao_Paulo) em client_configurations
@@ -163,10 +148,31 @@ async def run_webhook_ligacao_workflow(
                 tracker.finish_execution_success({"status": "completed", "route": routed_action, "result": retentativa_res})
                 return {"status": "completed", "execution_id": execution_id, "route": routed_action}
             else:
-                routed_action = "max_attempts_reached"
-                tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
-                tracker.finish_execution_success({"status": "completed", "route": routed_action})
-                return {"status": "completed", "execution_id": execution_id, "route": routed_action}
+                if call_predict_enabled:
+                    routed_action = "call_predict_microservice"
+                    tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
+
+                    call_predict_url = client_config.get("call_predict_url") or "https://call-predict-github.bkpxmb.easypanel.host/webhook/predict"
+                    try:
+                        async with httpx.AsyncClient() as http_client:
+                            cp_resp = await http_client.post(call_predict_url, json=payload, timeout=15.0)
+                            if cp_resp.status_code >= 400:
+                                err_msg = f"call_predict HTTP {cp_resp.status_code}: {cp_resp.text}"
+                                tracker.finish_execution_failed(err_msg)
+                                return {"status": "failed", "execution_id": execution_id, "route": routed_action, "error": err_msg}
+                            cp_result = cp_resp.json()
+                    except Exception as cp_err:
+                        err_msg = f"call_predict request error: {str(cp_err)}"
+                        tracker.finish_execution_failed(err_msg)
+                        return {"status": "failed", "execution_id": execution_id, "route": routed_action, "error": err_msg}
+
+                    tracker.finish_execution_success({"status": "completed", "route": routed_action, "call_predict_result": cp_result})
+                    return {"status": "completed", "execution_id": execution_id, "route": routed_action}
+                else:
+                    routed_action = "max_attempts_reached"
+                    tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
+                    tracker.finish_execution_success({"status": "completed", "route": routed_action})
+                    return {"status": "completed", "execution_id": execution_id, "route": routed_action}
 
         elif event_type == "call_analyzed":
             # n8n Node: If (voicemail_reached)
