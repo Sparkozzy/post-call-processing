@@ -59,7 +59,7 @@ async def run_webhook_ligacao_workflow(
             "Nome": nome,
             "Email": email,
             "data": payload.get("timestamp") or str(call_obj.get("start_timestamp", "")),
-            "Duracao": str(call_obj.get("duration_ms", "")) if call_obj.get("duration_ms") is not None else None
+            "Duracao": str(round(float(call_obj["duration_ms"]) / 1000.0, 3)) if call_obj.get("duration_ms") is not None else None
         }
 
         # Check if call_id exists to update or insert
