@@ -126,16 +126,18 @@ async def run_webhook_ligacao_workflow(
                     tracker.finish_step_error(step_min_id, str(min_err))
 
             # n8n Node: Tipo de erro (dial_failed, dial_busy, inactivity, etc.)
-            # Check attempts in the same hour (< 3 attempts?)
-            now_hour_str = datetime.now(timezone.utc).strftime("%d/%m/%Y %H")
-            
+            # Check unique attempts in the same hour (< 3 attempts?)
+            one_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+
             attempts_res = tenant_db.table("Retell_calls_Mindflow") \
-                .select("id", count="exact") \
+                .select("id, call_id") \
                 .eq("to_number", to_number) \
-                .gte("created_at", (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()) \
+                .gte("created_at", one_hour_ago) \
                 .execute()
 
-            attempts_count = attempts_res.count or 0
+            rows_data = attempts_res.data or []
+            distinct_call_ids = {r.get("call_id") for r in rows_data if r.get("call_id")}
+            attempts_count = len(distinct_call_ids) if distinct_call_ids else len(rows_data)
 
             if attempts_count < 3:
                 # Retentativa (Wait 5 min or default delay)
@@ -149,6 +151,25 @@ async def run_webhook_ligacao_workflow(
                 return {"status": "completed", "execution_id": execution_id, "route": routed_action}
             else:
                 if call_predict_enabled:
+                    # Idempotency check: avoid triggering call_predict more than once per hour for the same number
+                    recent_cp = tenant_db.table("workflow_executions") \
+                        .select("id, output_data") \
+                        .eq("workflow_name", "post_call_webhook_ligacao") \
+                        .eq("status", "SUCCESS") \
+                        .gte("created_at", one_hour_ago) \
+                        .execute()
+                    already_triggered = any(
+                        isinstance(r.get("output_data"), dict)
+                        and r["output_data"].get("route") == "call_predict_microservice"
+                        and r["output_data"].get("to_number") == to_number
+                        for r in (recent_cp.data or [])
+                    )
+                    if already_triggered:
+                        routed_action = "call_predict_already_triggered"
+                        tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
+                        tracker.finish_execution_success({"status": "completed", "route": routed_action, "to_number": to_number})
+                        return {"status": "completed", "execution_id": execution_id, "route": routed_action}
+
                     routed_action = "call_predict_microservice"
                     tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
 
@@ -183,7 +204,7 @@ async def run_webhook_ligacao_workflow(
                         tracker.finish_execution_failed(err_msg)
                         return {"status": "failed", "execution_id": execution_id, "route": routed_action, "error": err_msg}
 
-                    tracker.finish_execution_success({"status": "completed", "route": routed_action, "call_predict_result": cp_result})
+                    tracker.finish_execution_success({"status": "completed", "route": routed_action, "to_number": to_number, "call_predict_result": cp_result})
                     return {"status": "completed", "execution_id": execution_id, "route": routed_action}
                 else:
                     routed_action = "max_attempts_reached"
