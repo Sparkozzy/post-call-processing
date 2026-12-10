@@ -29,7 +29,9 @@ async def run_retentativa_workflow(
         client_id = client_config.get("client_id")
         customer_name = dynamic_vars.get("nome") or dynamic_vars.get("customer_name") or "Cliente"
         customer_email = dynamic_vars.get("email") or ""
-        delay_minutes = payload.get("delay_minutes", 120)
+        delay_seconds = payload.get("delay_seconds")
+        if delay_seconds is None:
+            delay_seconds = payload.get("delay_minutes", 120) * 60
 
         # Step 1: Check Meeting Scheduled (exclusively agendamentos table)
         step1_id = tracker.start_step("check_meeting_scheduled", input_data={"to_number": to_number})
@@ -81,7 +83,7 @@ async def run_retentativa_workflow(
         tracker.finish_step_success(step2_id, {"calls_last_hour": calls_last_hour, "hourly_limit": hourly_limit})
 
         # Step 3: Check BRT Business Hours Window & Schedule Wait
-        step3_id = tracker.start_step("calculate_wait_window", input_data={"delay_minutes": delay_minutes})
+        step3_id = tracker.start_step("calculate_wait_window", input_data={"delay_seconds": delay_seconds})
         now_brt = datetime.now(ZoneInfo("America/Sao_Paulo"))
 
         start_str = str(client_config.get("business_hours_start") or "09:00:00")
@@ -90,7 +92,7 @@ async def run_retentativa_workflow(
         start_hour = int(start_str.split(":")[0])
         end_hour = int(end_str.split(":")[0])
 
-        target_time_brt = now_brt + timedelta(minutes=delay_minutes)
+        target_time_brt = now_brt + timedelta(seconds=delay_seconds)
         if target_time_brt.hour < start_hour or target_time_brt.hour >= end_hour or target_time_brt.weekday() >= 5:
             # Ajusta para próximo dia útil às 09:00
             target_time_brt = target_time_brt.replace(hour=start_hour, minute=0, second=0)
