@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Dict, Any
@@ -7,6 +8,8 @@ from src.database.supabase_client import get_supabase_master
 from src.edw.tracker import EDWTracker
 from src.workflows.call_analysis import run_call_analysis_workflow
 from src.workflows.retentativa import run_retentativa_workflow
+
+_call_predict_locks: Dict[str, asyncio.Lock] = {}
 
 
 async def run_webhook_ligacao_workflow(
@@ -151,61 +154,63 @@ async def run_webhook_ligacao_workflow(
                 return {"status": "completed", "execution_id": execution_id, "route": routed_action}
             else:
                 if call_predict_enabled:
-                    # Idempotency check: avoid triggering call_predict more than once per hour for the same number
-                    recent_cp = tenant_db.table("workflow_executions") \
-                        .select("id, output_data") \
-                        .eq("workflow_name", "post_call_webhook_ligacao") \
-                        .eq("status", "SUCCESS") \
-                        .gte("created_at", one_hour_ago) \
-                        .execute()
-                    already_triggered = any(
-                        isinstance(r.get("output_data"), dict)
-                        and r["output_data"].get("route") == "call_predict_microservice"
-                        and r["output_data"].get("to_number") == to_number
-                        for r in (recent_cp.data or [])
-                    )
-                    if already_triggered:
-                        routed_action = "call_predict_already_triggered"
+                    lock = _call_predict_locks.setdefault(to_number, asyncio.Lock())
+                    async with lock:
+                        # Idempotency check: avoid triggering call_predict more than once per hour for the same number
+                        recent_cp = tenant_db.table("workflow_executions") \
+                            .select("id, output_data") \
+                            .eq("workflow_name", "post_call_webhook_ligacao") \
+                            .eq("status", "SUCCESS") \
+                            .gte("created_at", one_hour_ago) \
+                            .execute()
+                        already_triggered = any(
+                            isinstance(r.get("output_data"), dict)
+                            and r["output_data"].get("route") == "call_predict_microservice"
+                            and r["output_data"].get("to_number") == to_number
+                            for r in (recent_cp.data or [])
+                        )
+                        if already_triggered:
+                            routed_action = "call_predict_already_triggered"
+                            tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
+                            tracker.finish_execution_success({"status": "completed", "route": routed_action, "to_number": to_number})
+                            return {"status": "completed", "execution_id": execution_id, "route": routed_action}
+
+                        routed_action = "call_predict_microservice"
                         tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
-                        tracker.finish_execution_success({"status": "completed", "route": routed_action, "to_number": to_number})
+
+                        call_predict_url = client_config.get("call_predict_url") or "https://call-predict-github.bkpxmb.easypanel.host/webhook/predict"
+                        dyn_vars = call_obj.get("retell_llm_dynamic_variables") or {}
+                        resolved_agent_id = (
+                            client_config.get("agent_id")
+                            or client_config.get("agent_id_ligacao_whatsapp")
+                            or call_obj.get("agent_id")
+                            or ""
+                        )
+                        cp_payload = {
+                            "numero": to_number,
+                            "agent_id": resolved_agent_id,
+                            "nome": dyn_vars.get("nome") or "Lead",
+                            "email": dyn_vars.get("email") or ".",
+                            "Prompt_id": str(client_config.get("prompt_id") or dyn_vars.get("prompt_id") or ""),
+                            "empresa": client_config.get("client_name") or "",
+                            "segmento": client_config.get("client_name") or "",
+                            "contexto": dyn_vars.get("contexto") or "Reagendamento automático via call_predict após 3 tentativas"
+                        }
+                        try:
+                            async with httpx.AsyncClient() as http_client:
+                                cp_resp = await http_client.post(call_predict_url, json=cp_payload, timeout=15.0)
+                                if cp_resp.status_code >= 400:
+                                    err_msg = f"call_predict HTTP {cp_resp.status_code}: {cp_resp.text}"
+                                    tracker.finish_execution_failed(err_msg)
+                                    return {"status": "failed", "execution_id": execution_id, "route": routed_action, "error": err_msg}
+                                cp_result = cp_resp.json()
+                        except Exception as cp_err:
+                            err_msg = f"call_predict request error: {str(cp_err)}"
+                            tracker.finish_execution_failed(err_msg)
+                            return {"status": "failed", "execution_id": execution_id, "route": routed_action, "error": err_msg}
+
+                        tracker.finish_execution_success({"status": "completed", "route": routed_action, "to_number": to_number, "call_predict_result": cp_result})
                         return {"status": "completed", "execution_id": execution_id, "route": routed_action}
-
-                    routed_action = "call_predict_microservice"
-                    tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
-
-                    call_predict_url = client_config.get("call_predict_url") or "https://call-predict-github.bkpxmb.easypanel.host/webhook/predict"
-                    dyn_vars = call_obj.get("retell_llm_dynamic_variables") or {}
-                    resolved_agent_id = (
-                        client_config.get("agent_id")
-                        or client_config.get("agent_id_ligacao_whatsapp")
-                        or call_obj.get("agent_id")
-                        or ""
-                    )
-                    cp_payload = {
-                        "numero": to_number,
-                        "agent_id": resolved_agent_id,
-                        "nome": dyn_vars.get("nome") or "Lead",
-                        "email": dyn_vars.get("email") or ".",
-                        "Prompt_id": str(client_config.get("prompt_id") or dyn_vars.get("prompt_id") or ""),
-                        "empresa": client_config.get("client_name") or "",
-                        "segmento": client_config.get("client_name") or "",
-                        "contexto": dyn_vars.get("contexto") or "Reagendamento automático via call_predict após 3 tentativas"
-                    }
-                    try:
-                        async with httpx.AsyncClient() as http_client:
-                            cp_resp = await http_client.post(call_predict_url, json=cp_payload, timeout=15.0)
-                            if cp_resp.status_code >= 400:
-                                err_msg = f"call_predict HTTP {cp_resp.status_code}: {cp_resp.text}"
-                                tracker.finish_execution_failed(err_msg)
-                                return {"status": "failed", "execution_id": execution_id, "route": routed_action, "error": err_msg}
-                            cp_result = cp_resp.json()
-                    except Exception as cp_err:
-                        err_msg = f"call_predict request error: {str(cp_err)}"
-                        tracker.finish_execution_failed(err_msg)
-                        return {"status": "failed", "execution_id": execution_id, "route": routed_action, "error": err_msg}
-
-                    tracker.finish_execution_success({"status": "completed", "route": routed_action, "to_number": to_number, "call_predict_result": cp_result})
-                    return {"status": "completed", "execution_id": execution_id, "route": routed_action}
                 else:
                     routed_action = "max_attempts_reached"
                     tracker.finish_step_success(step2_id, {"routed_to": routed_action, "attempts_count": attempts_count})
