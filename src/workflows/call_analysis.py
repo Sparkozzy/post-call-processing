@@ -216,13 +216,20 @@ Transcrição da ligação:
             elif delay_minutes > 0:
                 quando_ligar_iso = data_futura.isoformat()
 
+            resolved_agent_id = (
+                client_config.get("agent_id")
+                or client_config.get("agent_id_ligacao_whatsapp")
+                or call_obj.get("agent_id")
+                or ""
+            )
             pre_call_payload = {
                 "workflow_name": "pre_call_processing",
                 "execution_id": f"ai_decision_{call_id}",
+                "client_id": client_config.get("client_id"),
                 "numero": to_number,
                 "nome": customer_name,
                 "email": customer_email,
-                "agent_id": call_obj.get("agent_id"),
+                "agent_id": resolved_agent_id,
                 "Prompt_id": prompt_id_val,
                 "quando_ligar": quando_ligar_iso,
                 "contexto": agent_decision.get("context") or "Nova chamada solicitada por decisão do agente de IA."

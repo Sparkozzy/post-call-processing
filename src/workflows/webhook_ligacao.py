@@ -154,9 +154,15 @@ async def run_webhook_ligacao_workflow(
 
                     call_predict_url = client_config.get("call_predict_url") or "https://call-predict-github.bkpxmb.easypanel.host/webhook/predict"
                     dyn_vars = call_obj.get("retell_llm_dynamic_variables") or {}
+                    resolved_agent_id = (
+                        client_config.get("agent_id")
+                        or client_config.get("agent_id_ligacao_whatsapp")
+                        or call_obj.get("agent_id")
+                        or ""
+                    )
                     cp_payload = {
                         "numero": to_number,
-                        "agent_id": call_obj.get("agent_id") or "",
+                        "agent_id": resolved_agent_id,
                         "nome": dyn_vars.get("nome") or "Lead",
                         "email": dyn_vars.get("email") or ".",
                         "Prompt_id": str(client_config.get("prompt_id") or dyn_vars.get("prompt_id") or ""),
