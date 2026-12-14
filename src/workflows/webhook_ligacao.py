@@ -45,6 +45,14 @@ async def run_webhook_ligacao_workflow(
         # Step 1: Raw Ingestion into Retell_calls_Mindflow
         step1_id = tracker.start_step("raw_ingestion", input_data={"call_id": call_id, "event": event_type})
 
+        duration_ms_raw = call_obj.get("duration_ms")
+        duracao_sec_str = None
+        if duration_ms_raw is not None:
+            try:
+                duracao_sec_str = str(round(float(duration_ms_raw) / 1000.0, 3))
+            except (ValueError, TypeError):
+                duracao_sec_str = None
+
         row_data = {
             "call_id": call_id,
             "to_number": to_number,
@@ -59,7 +67,7 @@ async def run_webhook_ligacao_workflow(
             "Nome": nome,
             "Email": email,
             "data": payload.get("timestamp") or str(call_obj.get("start_timestamp", "")),
-            "Duracao": str(round(float(call_obj["duration_ms"]) / 1000.0, 3)) if call_obj.get("duration_ms") is not None else None
+            "Duracao": duracao_sec_str
         }
 
         # Check if call_id exists to update or insert

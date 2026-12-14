@@ -1,6 +1,9 @@
-# Changelog
+# Changelog - post-call-processing
 
-## [2026-12-10] - Padroniza√ß√£o de `Duracao` em segundos
-- **O que mudou:** Convertido `call_obj["duration_ms"]` para segundos (`round(float(duration_ms) / 1000.0, 3)`) antes de gravar na coluna `Retell_calls_Mindflow.Duracao` em `src/workflows/webhook_ligacao.py` e `src/workflows/call_analysis.py`.
-- **Motivo da mudan√ßa:** A coluna `Duracao` misturava segundos e milissegundos, causando inconsist√™ncias em dashboards e queries diretas no Supabase (enquanto `hub_backend` j√° espera segundos).
-- **Usu√°rio:** Ryan / Antigravity
+
+## [2026-12-14] - PadronizaÁ„o de Health Checks (/health/live, /health/ready) e Heartbeat ARQ
+- **O que mudou:**
+  - Adicionados endpoints padronizados `GET /health/live` e `GET /health/ready` na API FastAPI.
+  - Nos serviÁos com Worker ARQ, adicionado `cron_job` a cada 30s gravando `worker:heartbeat:<service>` no Redis (TTL 90s).
+- **Motivo:** Permitir monitoramento profundo de APIs, Redis e Workers ARQ pelo `mindflow_sentinel`.
+- **Usu·rio:** Ryan Ferrari (via Antigravity).

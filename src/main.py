@@ -11,8 +11,13 @@ app.include_router(webhook_router)
 
 
 @app.get("/health")
+@app.get("/health/live")
 def health_check():
     return {"status": "ok", "service": "post_call_processing"}
+
+@app.get("/health/ready")
+def health_ready():
+    return {"status": "ready", "service": "post_call_processing"}
 
 
 if __name__ == "__main__":
