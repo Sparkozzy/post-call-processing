@@ -1,10 +1,13 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from typing import Dict, Any
+import asyncio
 import httpx
 from supabase import Client
 from src.config import settings
 from src.edw.tracker import EDWTracker
+
+_retentativa_locks: Dict[str, asyncio.Lock] = {}
 
 
 async def run_retentativa_workflow(
@@ -31,7 +34,7 @@ async def run_retentativa_workflow(
         customer_email = dynamic_vars.get("email") or ""
         delay_seconds = payload.get("delay_seconds")
         if delay_seconds is None:
-            delay_seconds = payload.get("delay_minutes", 120) * 60
+            delay_seconds = int(client_config.get("retry_delay_seconds") or 300)
 
         # Step 1: Check Meeting Scheduled (exclusively agendamentos table)
         step1_id = tracker.start_step("check_meeting_scheduled", input_data={"to_number": to_number})
@@ -52,35 +55,67 @@ async def run_retentativa_workflow(
 
         tracker.finish_step_success(step1_id, {"meeting_scheduled": False})
 
-        # Step 2: Check Hourly Call Limit
+        # Step 2: Check Hourly, Daily & Total Call Limits (with per-number lock to avoid race conditions)
         step2_id = tracker.start_step("check_hourly_limit", input_data={"to_number": to_number})
-        
-        recent_calls_res = tenant_db.table("Retell_calls_Mindflow") \
-            .select("created_at") \
-            .eq("to_number", to_number) \
-            .execute()
 
-        one_hour_ago = datetime.now(ZoneInfo("UTC")) - timedelta(hours=1)
-        calls_last_hour = 0
-        if recent_calls_res.data:
-            for row in recent_calls_res.data:
-                c_time_str = row.get("created_at")
-                if c_time_str:
-                    try:
-                        c_time = datetime.fromisoformat(c_time_str.replace("Z", "+00:00"))
-                        if c_time >= one_hour_ago:
-                            calls_last_hour += 1
-                    except Exception:
-                        pass
+        lock = _retentativa_locks.setdefault(to_number or "unknown", asyncio.Lock())
+        async with lock:
+            recent_calls_res = tenant_db.table("Retell_calls_Mindflow") \
+                .select("created_at") \
+                .eq("to_number", to_number) \
+                .execute()
 
-        hourly_limit = int(client_config.get("hourly_call_limit") or 3)
-        if calls_last_hour >= hourly_limit:
-            tracker.finish_step_success(step2_id, {"calls_last_hour": calls_last_hour, "hourly_limit": hourly_limit, "action": "postponed"})
-            out = {"status": "postponed_hourly_limit_reached", "calls_last_hour": calls_last_hour}
-            tracker.finish_execution_success(out)
-            return out
+            now_utc = datetime.now(ZoneInfo("UTC"))
+            one_hour_ago = now_utc - timedelta(hours=1)
+            today_brt = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
 
-        tracker.finish_step_success(step2_id, {"calls_last_hour": calls_last_hour, "hourly_limit": hourly_limit})
+            calls_last_hour = 0
+            calls_today = 0
+            total_calls = len(recent_calls_res.data or [])
+
+            if recent_calls_res.data:
+                for row in recent_calls_res.data:
+                    c_time_str = row.get("created_at")
+                    if c_time_str:
+                        try:
+                            c_time = datetime.fromisoformat(c_time_str.replace("Z", "+00:00"))
+                            if c_time >= one_hour_ago:
+                                calls_last_hour += 1
+                            if c_time.astimezone(ZoneInfo("America/Sao_Paulo")).date() == today_brt:
+                                calls_today += 1
+                        except Exception:
+                            pass
+
+            hourly_limit = int(client_config.get("hourly_call_limit") or 3)
+            daily_limit = int(client_config.get("max_daily_attempts") or 6)
+            total_limit = int(client_config.get("max_call_attempts") or 20)
+
+            if total_calls >= total_limit:
+                tracker.finish_step_success(step2_id, {"total_calls": total_calls, "total_limit": total_limit, "action": "aborted_total_limit"})
+                out = {"status": "aborted_total_limit_reached", "total_calls": total_calls}
+                tracker.finish_execution_success(out)
+                return out
+
+            if calls_today >= daily_limit:
+                tracker.finish_step_success(step2_id, {"calls_today": calls_today, "daily_limit": daily_limit, "action": "aborted_daily_limit"})
+                out = {"status": "aborted_daily_limit_reached", "calls_today": calls_today}
+                tracker.finish_execution_success(out)
+                return out
+
+            if calls_last_hour >= hourly_limit:
+                tracker.finish_step_success(step2_id, {"calls_last_hour": calls_last_hour, "hourly_limit": hourly_limit, "action": "postponed"})
+                out = {"status": "postponed_hourly_limit_reached", "calls_last_hour": calls_last_hour}
+                tracker.finish_execution_success(out)
+                return out
+
+            tracker.finish_step_success(step2_id, {
+                "calls_last_hour": calls_last_hour,
+                "hourly_limit": hourly_limit,
+                "calls_today": calls_today,
+                "daily_limit": daily_limit,
+                "total_calls": total_calls,
+                "total_limit": total_limit,
+            })
 
         # Step 3: Check BRT Business Hours Window & Schedule Wait
         step3_id = tracker.start_step("calculate_wait_window", input_data={"delay_seconds": delay_seconds})

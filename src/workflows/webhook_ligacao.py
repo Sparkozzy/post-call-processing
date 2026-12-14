@@ -155,7 +155,8 @@ async def run_webhook_ligacao_workflow(
                 routed_action = "post_call_retentativa"
                 tracker.finish_step_success(step2_id, {"routed_to": routed_action, "reason": "call_ended_retrial", "attempts_count": attempts_count})
                 
-                retry_payload = {**payload, "delay_seconds": 30}
+                delay_sec = int(client_config.get("retry_delay_seconds") or 300)
+                retry_payload = {**payload, "delay_seconds": delay_sec}
                 retentativa_res = await run_retentativa_workflow(tenant_db, client_config, retry_payload, execution_id)
                 
                 tracker.finish_execution_success({"status": "completed", "route": routed_action, "result": retentativa_res})
@@ -232,7 +233,8 @@ async def run_webhook_ligacao_workflow(
             if is_voicemail:
                 routed_action = "post_call_retentativa"
                 tracker.finish_step_success(step2_id, {"routed_to": routed_action, "reason": "voicemail_reached"})
-                retry_payload = {**payload, "delay_seconds": 30}
+                delay_sec = int(client_config.get("retry_delay_seconds") or 300)
+                retry_payload = {**payload, "delay_seconds": delay_sec}
                 retentativa_res = await run_retentativa_workflow(tenant_db, client_config, retry_payload, execution_id)
                 tracker.finish_execution_success({"status": "completed", "route": routed_action, "result": retentativa_res})
                 return {"status": "completed", "execution_id": execution_id, "route": routed_action}
@@ -249,7 +251,8 @@ async def run_webhook_ligacao_workflow(
                 # No transcript -> Route to retentativa
                 routed_action = "post_call_retentativa"
                 tracker.finish_step_success(step2_id, {"routed_to": routed_action, "reason": "no_transcript"})
-                retry_payload = {**payload, "delay_seconds": 30}
+                delay_sec = int(client_config.get("retry_delay_seconds") or 300)
+                retry_payload = {**payload, "delay_seconds": delay_sec}
                 retentativa_res = await run_retentativa_workflow(tenant_db, client_config, retry_payload, execution_id)
                 tracker.finish_execution_success({"status": "completed", "route": routed_action, "result": retentativa_res})
                 return {"status": "completed", "execution_id": execution_id, "route": routed_action}
