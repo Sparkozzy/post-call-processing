@@ -7,6 +7,7 @@ from langchain_openai import OpenAIEmbeddings, ChatOpenAI
 from langchain_community.vectorstores import SupabaseVectorStore
 from langchain_core.prompts import PromptTemplate
 from src.edw.tracker import EDWTracker
+from src.edw.openai_cost_tracker import extract_usage_from_langchain_response, record_ledger_usage_async
 from src.database.supabase_client import get_supabase_master
 from src.workflows.retentativa import run_retentativa_workflow
 
@@ -22,7 +23,8 @@ async def run_call_analysis_workflow(
     Agente autônomo de IA que analisa a transcrição, consulta RAG no Supabase Master,
     conta tentativas únicas por call_id e decide se e quando ligar novamente.
     """
-    tracker = EDWTracker(tenant_db, "post_call_analysis_ai", trigger_event_id=parent_execution_id)
+    cid = client_config.get("client_id") if client_config else None
+    tracker = EDWTracker(tenant_db, "post_call_analysis_ai", trigger_event_id=parent_execution_id, client_id=cid)
     tracker.start_execution(payload)
 
     try:
@@ -158,7 +160,19 @@ Transcrição da ligação:
                 "drop_state": "Nulo"
             }
 
-        tracker.finish_step_success(step3_id, agent_decision)
+        llm_usage = extract_usage_from_langchain_response(llm_response, fallback_model=model_name)
+        tracker.finish_step_success(step3_id, agent_decision, llm_usage=llm_usage)
+        await record_ledger_usage_async(
+            master_supabase=master_db,
+            client_id=cid,
+            service_name="post-call-processing",
+            operation="post_call_analysis_ai",
+            usage=llm_usage,
+            channel="ligacao",
+            execution_id=tracker.execution_id,
+            step_id=step3_id,
+            requested_model=model_name,
+        )
 
         # Step 4: Update Database Record (Metrics & Summary)
         step4_id = tracker.start_step("update_call_record", input_data={"call_id": call_id})
