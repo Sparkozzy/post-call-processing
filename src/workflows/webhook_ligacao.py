@@ -125,13 +125,19 @@ async def run_webhook_ligacao_workflow(
                     and from_number != fallback_from
                     and not already_fallback
                 ):
+                    fb_url = settings.PRE_CALL_PROCESSING_URL
+                    if fb_url.endswith("/trigger"):
+                        fb_url = fb_url[:-len("/trigger")] + "/webhook"
                     async with httpx.AsyncClient() as fb_client:
                         await fb_client.post(
-                            settings.PRE_CALL_PROCESSING_URL,
+                            fb_url,
                             json={
                                 "numero": to_number,
                                 "agent_id": call_obj.get("agent_id"),
                                 "client_id": client_config.get("client_id"),
+                                "Prompt_id": str(client_config.get("prompt_id") or "24"),
+                                "workflow_name": "pre_call_processing",
+                                "execution_id": execution_id,
                                 "from_number": fallback_from,
                                 "metadata": {
                                     "is_fallback": True,
