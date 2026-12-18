@@ -1,9 +1,11 @@
 import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Dict, Any
 from supabase import Client
 import httpx
+from src.config import settings
 from src.database.supabase_client import get_supabase_master
 from src.edw.tracker import EDWTracker
 from src.workflows.call_analysis import run_call_analysis_workflow
@@ -129,8 +131,13 @@ async def run_webhook_ligacao_workflow(
                     if fb_url.endswith("/trigger"):
                         fb_url = fb_url[:-len("/trigger")] + "/webhook"
                     async with httpx.AsyncClient() as fb_client:
-                        await fb_client.post(
+                        fb_headers = {}
+                        api_key_fb = os.getenv("WEBHOOK_API_KEY")
+                        if api_key_fb:
+                            fb_headers["x-api-key"] = api_key_fb
+                        fb_resp = await fb_client.post(
                             fb_url,
+                            headers=fb_headers,
                             json={
                                 "numero": to_number,
                                 "agent_id": call_obj.get("agent_id"),
@@ -147,6 +154,8 @@ async def run_webhook_ligacao_workflow(
                             },
                             timeout=10.0,
                         )
+                        if fb_resp.status_code not in (200, 201, 202):
+                            print(f"Aviso: fallback retornou {fb_resp.status_code}: {fb_resp.text}")
             except Exception as fb_err:
                 print(f"Aviso: erro no fallback de tronco: {fb_err}")
 
