@@ -176,7 +176,9 @@ async def run_retentativa_workflow(
 
         # Step 5: Dispatch to Internal pre_call_processing API
         step5_id = tracker.start_step("dispatch_pre_call_service", input_data={"to_number": to_number})
-        pre_call_url = client_config.get("pre_call_processing_url") or "http://pre-call-processing:8000/trigger"
+        pre_call_url = client_config.get("pre_call_processing_url") or settings.PRE_CALL_PROCESSING_URL
+        if pre_call_url.endswith("/trigger"):
+            pre_call_url = pre_call_url[:-len("/trigger")] + "/webhook"
 
         import os
         pre_call_api_key = os.getenv("WEBHOOK_API_KEY") or os.getenv("PRE_CALL_API_KEY") or ""

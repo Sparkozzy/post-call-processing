@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Dict, Any
@@ -12,6 +13,8 @@ from src.workflows.call_analysis import run_call_analysis_workflow
 from src.workflows.retentativa import run_retentativa_workflow
 
 _call_predict_locks: Dict[str, asyncio.Lock] = {}
+_local_trunk_fails: Dict[str, tuple[int, float]] = {}
+_local_circuit_open: Dict[str, float] = {}
 
 
 async def run_webhook_ligacao_workflow(
@@ -118,14 +121,18 @@ async def run_webhook_ligacao_workflow(
                         if fails >= threshold and fallback_from and from_number != fallback_from:
                             await r_client.set(f"trunk:circuit_open:{from_number}", "1", ex=ttl_sec)
                     await r_client.aclose()
+                elif from_number:
+                    now_mono = time.monotonic()
+                    if call_status == "ended" and (call_obj.get("duration_ms") or 0) > 0:
+                        _local_trunk_fails.pop(from_number, None)
+                    elif call_status == "not_connected" and disconnection_reason in fallback_reasons:
+                        prev_count, exp_at = _local_trunk_fails.get(from_number, (0, 0.0))
+                        fails = (prev_count + 1) if now_mono < exp_at else 1
+                        _local_trunk_fails[from_number] = (fails, now_mono + ttl_sec)
+                        if fails >= threshold and fallback_from and from_number != fallback_from:
+                            _local_circuit_open[from_number] = now_mono + ttl_sec
 
                 already_fallback = bool((call_obj.get("metadata") or {}).get("is_fallback"))
-                print(
-                    f"[FALLBACK_DEBUG] call_status={call_status} reason={disconnection_reason} "
-                    f"from={from_number} fallback_from={fallback_from} already_fb={already_fallback} "
-                    f"in_reasons={disconnection_reason in fallback_reasons} url={settings.PRE_CALL_PROCESSING_URL}",
-                    flush=True,
-                )
                 if (
                     call_status == "not_connected"
                     and disconnection_reason in fallback_reasons
@@ -136,6 +143,12 @@ async def run_webhook_ligacao_workflow(
                     fb_url = settings.PRE_CALL_PROCESSING_URL
                     if fb_url.endswith("/trigger"):
                         fb_url = fb_url[:-len("/trigger")] + "/webhook"
+                    original_prompt_id = str(
+                        (call_obj.get("metadata") or {}).get("Prompt_id")
+                        or dynamic_vars.get("prompt_id")
+                        or client_config.get("prompt_id")
+                        or "24"
+                    )
                     async with httpx.AsyncClient() as fb_client:
                         fb_headers = {}
                         api_key_fb = os.getenv("WEBHOOK_API_KEY")
@@ -150,7 +163,7 @@ async def run_webhook_ligacao_workflow(
                                 "email": email or ".",
                                 "agent_id": call_obj.get("agent_id"),
                                 "client_id": client_config.get("client_id"),
-                                "Prompt_id": str(client_config.get("prompt_id") or "24"),
+                                "Prompt_id": original_prompt_id,
                                 "workflow_name": "pre_call_processing",
                                 "execution_id": execution_id,
                                 "from_number": fallback_from,
@@ -158,13 +171,15 @@ async def run_webhook_ligacao_workflow(
                                     "is_fallback": True,
                                     "original_call_id": call_obj.get("call_id"),
                                     "original_from_number": from_number,
+                                    "Prompt_id": original_prompt_id,
                                 },
                             },
                             timeout=10.0,
                         )
-                        print(f"[FALLBACK_SENT] status={fb_resp.status_code} body={fb_resp.text}", flush=True)
                         if fb_resp.status_code not in (200, 201, 202):
                             print(f"Aviso: fallback retornou {fb_resp.status_code}: {fb_resp.text}", flush=True)
+                        else:
+                            print(f"Fallback de tronco acionado ({from_number} -> {fallback_from}) para call_id={call_id} status={fb_resp.status_code}", flush=True)
             except Exception as fb_err:
                 print(f"Aviso: erro no fallback de tronco: {fb_err}")
 
