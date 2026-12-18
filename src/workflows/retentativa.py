@@ -188,7 +188,10 @@ async def run_retentativa_workflow(
             async with httpx.AsyncClient() as client:
                 resp = await client.post(pre_call_url, json=pre_call_payload, headers=req_headers, timeout=15.0)
 
-            if resp.status_code not in (200, 201, 202):
+            if resp.status_code == 403:
+                dispatch_status = "aborted_quota_exceeded"
+                tracker.finish_step_success(step5_id, {"status": "aborted_quota_exceeded", "status_code": 403})
+            elif resp.status_code not in (200, 201, 202):
                 err_msg = f"pre_call_processing API HTTP {resp.status_code}: {resp.text}"
                 tracker.finish_step_failed(step5_id, err_msg)
                 # Não interrompe exceção para garantir finalização auditável

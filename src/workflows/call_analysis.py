@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List
 import json
+import os
 import httpx
 from supabase import Client
 from langchain_openai import OpenAIEmbeddings, ChatOpenAI
@@ -182,7 +183,10 @@ Transcrição da ligação:
             "LLM_token_usage": str(call_obj.get("llm_token_usage", "")),
         }
         if call_obj.get("duration_ms") is not None:
-            update_data["Duracao"] = str(call_obj.get("duration_ms"))
+            try:
+                update_data["Duracao"] = str(round(float(call_obj.get("duration_ms")) / 1000.0, 3))
+            except (ValueError, TypeError):
+                pass
         if call_obj.get("combined_cost"):
             update_data["combined_cost"] = str(call_obj.get("combined_cost"))
 
@@ -256,11 +260,17 @@ Transcrição da ligação:
                         json=pre_call_payload,
                         headers={
                             "Content-Type": "application/json",
-                            "X-API-Key": "mf_sk_2026_pre_call_xK9v3Qm7bR4wT1nZ"
+                            "X-API-Key": os.getenv("WEBHOOK_API_KEY") or "mf_sk_2026_pre_call_xK9v3Qm7bR4wT1nZ"
                         },
                         timeout=15.0
                     )
-                    dispatch_status = resp.json() if resp.status_code in (200, 201, 202) else {"error": resp.text, "status_code": resp.status_code}
+                    if resp.status_code == 403:
+                        routing_result = "aborted_quota_exceeded"
+                        dispatch_status = {"status": "aborted_quota_exceeded", "status_code": 403}
+                    elif resp.status_code in (200, 201, 202):
+                        dispatch_status = resp.json()
+                    else:
+                        dispatch_status = {"error": resp.text, "status_code": resp.status_code}
             except Exception as dispatch_err:
                 dispatch_status = {"error": str(dispatch_err)}
 

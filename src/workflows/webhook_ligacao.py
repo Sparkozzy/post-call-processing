@@ -17,6 +17,71 @@ _local_trunk_fails: Dict[str, tuple[int, float]] = {}
 _local_circuit_open: Dict[str, float] = {}
 
 
+async def _record_call_quota_and_cancel_csv(
+    cid: Any,
+    call_id: Any,
+    duration_ms: Any,
+    tracker: EDWTracker,
+) -> bool:
+    """Contabiliza duracao via RPC atomica no Master e cancela lotes CSV do cliente ao atingir 100%."""
+    if not cid:
+        return False
+    master_db = get_supabase_master()
+    dur_sec = 0
+    if duration_ms is not None:
+        try:
+            dur_sec = max(0, int(round(float(duration_ms) / 1000.0)))
+        except (ValueError, TypeError):
+            dur_sec = 0
+
+    step_min_id = tracker.start_step("post_call_update_client_minutes", {
+        "client_id": str(cid),
+        "call_id": call_id,
+        "duration_ms": duration_ms,
+        "duration_seconds": dur_sec,
+    })
+    try:
+        rpc_res = master_db.rpc(
+            "record_call_duration_and_check_quota",
+            {
+                "p_client_id": str(cid),
+                "p_call_id": str(call_id or ""),
+                "p_duration_seconds": dur_sec,
+            },
+        ).execute()
+        data = rpc_res.data if isinstance(rpc_res.data, dict) else (rpc_res.data[0] if isinstance(rpc_res.data, list) and rpc_res.data else {})
+        is_paused = bool(data.get("calls_paused_by_quota"))
+        just_exceeded = bool(data.get("just_exceeded"))
+
+        if just_exceeded:
+            pre_call_url = settings.PRE_CALL_PROCESSING_URL or "https://call-github.bkpxmb.easypanel.host/webhook"
+            if pre_call_url.endswith("/trigger"):
+                cancel_url = pre_call_url[:-len("/trigger")] + "/webhook/csv/cancel"
+            elif pre_call_url.endswith("/webhook"):
+                cancel_url = pre_call_url + "/csv/cancel"
+            else:
+                cancel_url = pre_call_url.rstrip("/") + "/webhook/csv/cancel"
+
+            api_key = os.getenv("WEBHOOK_API_KEY") or ""
+            headers = {"X-API-Key": api_key} if api_key else {}
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as http_client:
+                    cancel_resp = await http_client.post(
+                        cancel_url,
+                        data={"client_id": str(cid)},
+                        headers=headers,
+                    )
+                    data["csv_cancel_status"] = cancel_resp.status_code
+            except Exception as cancel_err:
+                data["csv_cancel_error"] = str(cancel_err)
+
+        tracker.finish_step_success(step_min_id, data)
+        return is_paused
+    except Exception as min_err:
+        tracker.finish_step_error(step_min_id, str(min_err))
+        return False
+
+
 async def run_webhook_ligacao_workflow(
     tenant_db: Client,
     client_config: Dict[str, Any],
@@ -183,48 +248,16 @@ async def run_webhook_ligacao_workflow(
             except Exception as fb_err:
                 print(f"Aviso: erro no fallback de tronco: {fb_err}")
 
-            # Contabilizar minutos consumidos no mês (America/Sao_Paulo) em client_configurations
-            duration_ms = call_obj.get("duration_ms")
+            # Contabilizar minutos via RPC atomica com deduplicacao por call_id
             cid = client_config.get("client_id") if client_config else None
-            if duration_ms is not None and float(duration_ms) > 0 and cid:
-                step_min_id = tracker.start_step("post_call_update_client_minutes", {
-                    "client_id": str(cid),
-                    "duration_ms": duration_ms
-                })
-                try:
-                    master_db = get_supabase_master()
-                    current_month = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m")
-                    duration_minutes = float(duration_ms) / 60000.0
-
-                    cfg_res = master_db.table("client_configurations")\
-                        .select("monthly_call_consumed_minutes, call_limit_month_ref")\
-                        .eq("client_id", str(cid))\
-                        .execute()
-
-                    if cfg_res.data:
-                        row = cfg_res.data[0]
-                        prev_month = row.get("call_limit_month_ref")
-                        prev_consumed = float(row.get("monthly_call_consumed_minutes") or 0.0) if prev_month == current_month else 0.0
-                        new_consumed = round(prev_consumed + duration_minutes, 4)
-
-                        master_db.table("client_configurations")\
-                            .update({
-                                "monthly_call_consumed_minutes": new_consumed,
-                                "call_limit_month_ref": current_month
-                            })\
-                            .eq("client_id", str(cid))\
-                            .execute()
-
-                        tracker.finish_step_success(step_min_id, {
-                            "client_id": str(cid),
-                            "month": current_month,
-                            "added_minutes": round(duration_minutes, 4),
-                            "total_consumed_minutes": new_consumed
-                        })
-                    else:
-                        tracker.finish_step_success(step_min_id, {"skipped": True, "reason": "client_not_found"})
-                except Exception as min_err:
-                    tracker.finish_step_error(step_min_id, str(min_err))
+            is_quota_paused = await _record_call_quota_and_cancel_csv(
+                cid, call_id, call_obj.get("duration_ms"), tracker
+            )
+            if is_quota_paused:
+                routed_action = "aborted_quota_exceeded"
+                tracker.finish_step_success(step2_id, {"routed_to": routed_action, "reason": "quota_exceeded"})
+                tracker.finish_execution_success({"status": "completed", "route": routed_action})
+                return {"status": "completed", "execution_id": execution_id, "route": routed_action}
 
             # n8n Node: Tipo de erro (dial_failed, dial_busy, inactivity, etc.)
             # Check unique attempts in the same hour (< 3 attempts?)
@@ -317,6 +350,21 @@ async def run_webhook_ligacao_workflow(
                     return {"status": "completed", "execution_id": execution_id, "route": routed_action}
 
         elif event_type == "call_analyzed":
+            # Garante contabilizacao por delta caso call_ended tenha chegado com 0s ou falhado
+            cid = client_config.get("client_id") if client_config else None
+            if call_obj.get("duration_ms") is not None:
+                is_quota_paused = await _record_call_quota_and_cancel_csv(
+                    cid, call_id, call_obj.get("duration_ms"), tracker
+                )
+            else:
+                is_quota_paused = bool(client_config.get("calls_paused_by_quota")) if client_config else False
+
+            if is_quota_paused:
+                routed_action = "aborted_quota_exceeded"
+                tracker.finish_step_success(step2_id, {"routed_to": routed_action, "reason": "quota_exceeded"})
+                tracker.finish_execution_success({"status": "completed", "route": routed_action})
+                return {"status": "completed", "execution_id": execution_id, "route": routed_action}
+
             # n8n Node: If (voicemail_reached)
             is_voicemail = (disconnection_reason == "voicemail_reached") or bool(call_obj.get("call_analysis", {}).get("in_voicemail"))
             
