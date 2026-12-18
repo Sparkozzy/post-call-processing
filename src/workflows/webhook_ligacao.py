@@ -93,6 +93,57 @@ async def run_webhook_ligacao_workflow(
 
         # n8n Node: Evento (Switch: call_ended vs call_analyzed)
         if event_type == "call_ended":
+            # Atualiza circuit breaker no Redis e dispara fallback reativo se aplicável
+            try:
+                fallback_from = os.getenv("fallback_from_number") or os.getenv("FALLBACK_FROM_NUMBER")
+                reasons_raw = os.getenv(
+                    "fallback_disconnection_reasons",
+                    "user_declined,telephony_provider_permission_denied,telephony_provider_unavailable,dial_failed,error_retell",
+                )
+                fallback_reasons = {r.strip() for r in reasons_raw.split(",") if r.strip()}
+                threshold = int(os.getenv("fallback_circuit_breaker_threshold", "10"))
+                ttl_sec = int(os.getenv("fallback_circuit_breaker_ttl_seconds", "1800"))
+                redis_url = os.getenv("REDIS_URL")
+
+                if redis_url and from_number:
+                    import redis.asyncio as aioredis
+                    r_client = aioredis.from_url(redis_url, decode_responses=True)
+                    if call_status == "ended" and (call_obj.get("duration_ms") or 0) > 0:
+                        await r_client.delete(f"trunk:fail:{from_number}")
+                    elif call_status == "not_connected" and disconnection_reason in fallback_reasons:
+                        fails = await r_client.incr(f"trunk:fail:{from_number}")
+                        await r_client.expire(f"trunk:fail:{from_number}", ttl_sec)
+                        if fails >= threshold and fallback_from and from_number != fallback_from:
+                            await r_client.set(f"trunk:circuit_open:{from_number}", "1", ex=ttl_sec)
+                    await r_client.aclose()
+
+                already_fallback = bool((call_obj.get("metadata") or {}).get("is_fallback"))
+                if (
+                    call_status == "not_connected"
+                    and disconnection_reason in fallback_reasons
+                    and fallback_from
+                    and from_number != fallback_from
+                    and not already_fallback
+                ):
+                    async with httpx.AsyncClient() as fb_client:
+                        await fb_client.post(
+                            settings.PRE_CALL_PROCESSING_URL,
+                            json={
+                                "numero": to_number,
+                                "agent_id": call_obj.get("agent_id"),
+                                "client_id": client_config.get("client_id"),
+                                "from_number": fallback_from,
+                                "metadata": {
+                                    "is_fallback": True,
+                                    "original_call_id": call_obj.get("call_id"),
+                                    "original_from_number": from_number,
+                                },
+                            },
+                            timeout=10.0,
+                        )
+            except Exception as fb_err:
+                print(f"Aviso: erro no fallback de tronco: {fb_err}")
+
             # Contabilizar minutos consumidos no mês (America/Sao_Paulo) em client_configurations
             duration_ms = call_obj.get("duration_ms")
             cid = client_config.get("client_id") if client_config else None
