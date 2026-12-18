@@ -120,6 +120,11 @@ async def run_webhook_ligacao_workflow(
                     await r_client.aclose()
 
                 already_fallback = bool((call_obj.get("metadata") or {}).get("is_fallback"))
+                print(
+                    f"[FALLBACK_DEBUG] call_status={call_status} reason={disconnection_reason} "
+                    f"from={from_number} fallback_from={fallback_from} already_fb={already_fallback} "
+                    f"in_reasons={disconnection_reason in fallback_reasons} url={settings.PRE_CALL_PROCESSING_URL}"
+                )
                 if (
                     call_status == "not_connected"
                     and disconnection_reason in fallback_reasons
