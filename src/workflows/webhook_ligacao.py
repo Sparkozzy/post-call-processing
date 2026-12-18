@@ -146,6 +146,8 @@ async def run_webhook_ligacao_workflow(
                             headers=fb_headers,
                             json={
                                 "numero": to_number,
+                                "nome": nome or "Lead",
+                                "email": email or ".",
                                 "agent_id": call_obj.get("agent_id"),
                                 "client_id": client_config.get("client_id"),
                                 "Prompt_id": str(client_config.get("prompt_id") or "24"),
