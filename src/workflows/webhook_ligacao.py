@@ -162,6 +162,7 @@ async def run_webhook_ligacao_workflow(
                             },
                             timeout=10.0,
                         )
+                        print(f"[FALLBACK_SENT] status={fb_resp.status_code} body={fb_resp.text}", flush=True)
                         if fb_resp.status_code not in (200, 201, 202):
                             print(f"Aviso: fallback retornou {fb_resp.status_code}: {fb_resp.text}", flush=True)
             except Exception as fb_err:
